@@ -225,6 +225,78 @@ class Slater2nd(nn.Module):
 
         return log_sd(n)
 
+    # ------------------------------------------------------------------
+    # Fast local determinant updates (Sherman-Morrison), see issue #2079.
+    #
+    # These methods maintain the inverse of the occupied-orbital submatrix in
+    # a `cache` variable collection so that MCMC proposals (single fermion
+    # hops) cost O(N^2) instead of the O(N^3) full determinant in ``__call__``.
+    #
+    # They operate on a *single, unbatched* configuration ``n`` of shape
+    # ``(hilbert.size,)``; the sampler is responsible for vmapping over chains.
+    # Only the ``generalized=True`` ansatz (a single N x N determinant) is
+    # supported for now; the spin-sector block-diagonal case is a
+    # straightforward extension (one cached inverse per block).
+    # ------------------------------------------------------------------
+    def _check_fast_update_supported(self):
+        if not self.generalized:
+            raise NotImplementedError(
+                "Fast Sherman-Morrison determinant updates are currently only "
+                "implemented for `Slater2nd(generalized=True)`. For the "
+                "spin-conserving (block-diagonal) ansatz, maintain one cached "
+                "inverse per spin sector."
+            )
+
+    def init_cache(self, n):
+        """Compute the full O(N^3) inverse of the occupied-orbital submatrix
+        for configuration ``n`` and store it in the ``cache`` collection.
+
+        The stable row->mode map ``occupied_modes`` is stored alongside the
+        inverse: it is seeded from the sorted occupation and thereafter each
+        hop mutates exactly one entry, which keeps every rank-1 update valid
+        (a plain re-sort would shift several rows at once).
+        """
+        self._check_fast_update_supported()
+        if not jnp.issubdtype(n.dtype, jnp.integer):
+            n = jnp.isclose(n, 1)
+        R = n.nonzero(size=self.hilbert.n_fermions)[0]
+        A = self.orbitals[R, :]
+        self.put_variable("cache", "inv_matrix", jnp.linalg.inv(A))
+        self.put_variable("cache", "occupied_modes", R.astype(jnp.int32))
+        return nkjax.logdet_cmplx(A)
+
+    def log_ratio(self, n, n_prime):
+        r"""Sherman-Morrison log-ratio for a single fermion hop ``n -> n_prime``.
+
+        Returns :math:`\log(\psi(n')/\psi(n))` and writes the *proposed* updated
+        inverse and row-map into the ``cache`` collection. The permutation sign
+        relating the maintained (stable) row order to the canonical sorted order
+        of ``__call__`` is real (:math:`\pm 1`) and therefore cancels in the
+        ``machine_pow=2`` acceptance probability, so the real part of the
+        returned value (the acceptance-relevant quantity) is exact.
+
+        The sampler must commit the returned cache only if the move is accepted
+        and revert it otherwise (e.g. via ``jnp.where``).
+        """
+        self._check_fast_update_supported()
+        inv = self.get_variable("cache", "inv_matrix")  # A^{-1}, (Nf, Nf)
+        occ = self.get_variable("cache", "occupied_modes")  # row->mode, (Nf,)
+
+        p = jnp.argmax(n - n_prime)  # mode emptied (1 -> 0)
+        q = jnp.argmax(n_prime - n)  # mode filled  (0 -> 1)
+        k = jnp.argmax(occ == p)  # ... which sits in row-slot k
+
+        d = self.orbitals[q, :] - self.orbitals[p, :]  # change of row k, (Nf,)
+        c = inv[:, k]  # A^{-1} e_k        (column k)
+        w = d @ inv  # d^T A^{-1}        (row)
+        det_ratio = 1.0 + jnp.dot(d, c)  # det(A') / det(A)
+
+        inv_new = inv - jnp.outer(c, w) / det_ratio  # Sherman-Morrison
+        self.put_variable("cache", "inv_matrix", inv_new)
+        self.put_variable("cache", "occupied_modes", occ.at[k].set(q.astype(occ.dtype)))
+
+        return jnp.log(det_ratio.astype(nkjax.dtype_complex(det_ratio.dtype)))
+
     def rdm_one_body(self, return_intermediates: bool = False):
         r"""
         Compute the one-body reduced density matrix from the current model parameters.

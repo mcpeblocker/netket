@@ -31,6 +31,12 @@ from .metropolis import (
     MetropolisFermionHop,
 )
 
+from .metropolis_fast import (
+    MetropolisFastSampler,
+    MetropolisFastSamplerState,
+    MetropolisFermionHopFast,
+)
+
 from .parallel_tempering import (
     ParallelTemperingSampler,
     ParallelTemperingLocal,

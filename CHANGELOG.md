@@ -5,6 +5,11 @@
 
 ## NetKet 3.23 (In development)
 
+### New Features
+* Added fast Sherman-Morrison determinant updates for Metropolis sampling of Slater-determinant ansaetze [Issue #2079](https://github.com/netket/netket/issues/2079).
+  {class}`netket.models.Slater2nd` (with `generalized=True`) exposes `init_cache` and `log_ratio` methods that maintain the inverse of the occupied-orbital submatrix in a `cache` variable collection, allowing single fermion-hop proposals to be evaluated in $\mathcal{O}(N^2)$ instead of $\mathcal{O}(N^3)$.
+  The new {class}`netket.sampler.MetropolisFastSampler` (and the {func}`netket.sampler.MetropolisFermionHopFast` shorthand) carries this cache along the Markov chain and applies the rank-1 update on accepted moves.
+
 ...
 
 ## NetKet 3.22 (4 June 2026)
